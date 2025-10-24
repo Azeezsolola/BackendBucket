@@ -1,0 +1,145 @@
+#!/bin/bash
+
+#Logging Error and Output into a file 
+exec > /home/ec2-user/myscript.log 2>&1
+
+#Variable Declaration 
+MOUNT_POINT="/var/www/html"
+FILE="fs-097a02fb7750764bc"
+REGION = us-east-2
+DBNAME="wordpressdb"
+dbusername="wordpressuser"
+dbendpoint="wordpressdbclixx.cn2yqqwoac4e.us-east-1.rds.amazonaws.com"
+dbpassword="W3lcome123"
+lb_dns="azeez.clixx-azeez.com"
+
+
+#Installing NFS Utilities 
+sudo yum install -y nfs-utils
+
+#Installing Git 
+sudo yum install git -y
+
+#SSM agent to put instances in fleet
+sudo systemctl start amazon-ssm-agent
+
+#Making /var/www/html Diractly. This is directory where webserver looks at and the EFS filesytem will be mounted in this directory 
+sudo mkdir -p ${MOUNT_POINT}
+
+#Changing file ownership
+sudo chown ec2-user:ec2-user ${MOUNT_POINT}
+
+#Printing out to standard output while piping the output to into tee command which writes into the file and standard output 
+echo "${FILE}.efs.${REGION}.amazonaws.com:/ ${MOUNT_POINT} nfs4 nfsvers=4.1,rsize=1048576,wsize=1048576,hard,timeo=600,retrans=2,noresvport,_netdev 0 0" | sudo tee -a /etc/fstab
+
+#Checking Exit status of echo command 
+if [ $? == 0 ]
+then
+    echo "EFS info was written into the /etc/fstab"
+else
+    echo "EFS info was not written into the /etc/fstab"
+fi
+sleep 60
+
+#Automatically mounting the Efs everytime system reboots 
+sudo mount -a 
+
+#Installing linux extras, MariaDB and webserver httpd 
+# sudo amazon-linux-extras install -y lamp-mariadb10.2-php7.2 php7.2
+# sudo yum install -y httpd mariadb-server
+# sudo systemctl start httpd
+# sudo systemctl enable httpd
+# sudo systemctl is-enabled httpd
+
+
+#The reason this is commands above is harshed  out is because i couldnt finad amazon linux 2 AMI and now am using Amazon linux 2023 and the to install lamp is different which you can see below:
+sudo dnf update -y
+sudo dnf install -y httpd
+sudo systemctl enable --now httpd
+sudo dnf install -y mariadb mariadb-server
+sudo systemctl enable --now mariadb
+sudo dnf install -y php php-mysqlnd
+
+ 
+##Add ec2-user to Apache group and grant permissions to /var/www
+sudo usermod -a -G apache ec2-user
+sudo chown -R ec2-user:apache /var/www
+sudo chmod 2775 /var/www && find /var/www -type d -exec sudo chmod 2775 {} \;
+find /var/www -type f -exec sudo chmod 0664 {} \;
+cd /var/www/html
+
+
+if [ -f /var/www/html/wp-config.php ]
+then
+    echo "wp-config.php already exists"
+    
+else
+    echo "wp-config.php does not exist"
+    git clone https://github.com/stackitgit/CliXX_Retail_Repository.git
+fi
+        
+
+
+#git clone https://github.com/stackitgit/CliXX_Retail_Repository.git
+cp -r CliXX_Retail_Repository/* /var/www/html
+rm wp-config.php
+cp -r wp-config-sample.php wp-config.php
+
+
+
+
+# Allow wordpress to use Permalinks
+sudo sed -i '151s/None/All/' /etc/httpd/conf/httpd.conf
+sudo sed -i "s/database_name_here/${DBNAME}/" /var/www/html/wp-config.php
+sudo sed -i "s/username_here/${dbusername}/" /var/www/html/wp-config.php
+sudo sed -i "s/localhost/${dbendpoint}/" /var/www/html/wp-config.php
+sudo sed -i "s/password_here/${dbpassword}/" /var/www/html/wp-config.php
+#sudo sed -i "s/define( 'WP_DEBUG', false );/define( 'WP_DEBUG', false ); \nif (isset(\$_SERVER['HTTP_X_FORWARDED_PROTO']) \&\& \$_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https') {\$_SERVER['HTTPS'] = 'on';}/" /var/www/html/wp-config.php
+
+
+#sudo sed -i 's/wordpress-db.cc5iigzknvxd.us-east-1.rds.amazonaws.com/wordpressdbclixx-ecs.cn2yqqwoac4e.us-east-1.rds.amazonaws.com/' /var/www/html/wp-config.php
+
+if [ $? == 0 ]
+then
+    echo "The last sed command was done"
+else
+    echo "The last sed command was not done"
+fi
+
+
+sleep 300
+output_variable=$(mysql -u wordpressuser -p -h wordpressdbclixx-ecs.cn2yqqwoac4e.us-east-1.rds.amazonaws.com -D wordpressdb -pW3lcome123 -sse "select option_value from wp_options where option_value like 'CliXX-APP-%';")
+echo "${output_variable}"
+
+if [ output_variable == "${lb_dns}" ]
+then
+    echo "DNS Address in the the table"
+else
+    echo "DNS Address is not in the table"
+    #Logging DB
+    mysql -u wordpressuser -p -h wordpressdbclixx.cn2yqqwoac4e.us-east-1.rds.amazonaws.com -D wordpressdb -pW3lcome123<<EOF
+    UPDATE wp_options SET option_value ="http://azeez.clixx-azeez.com" WHERE option_value LIKE "CliXX-APP-%";
+EOF
+fi
+
+
+##Grant file ownership of /var/www & its contents to apache user
+sudo chown -R apache /var/www
+
+##Grant group ownership of /var/www & contents to apache group
+sudo chgrp -R apache /var/www
+
+##Change directory permissions of /var/www & its subdir to add group write 
+sudo chmod 2775 /var/www
+find /var/www -type d -exec sudo chmod 2775 {} \;
+
+##Recursively change file permission of /var/www & subdir to add group write perm
+sudo find /var/www -type f -exec sudo chmod 0664 {} \;
+
+##Restart Apache
+sudo systemctl restart httpd
+sudo service httpd restart
+
+##Enable httpd 
+sudo systemctl enable httpd 
+sudo /sbin/sysctl -w net.ipv4.tcp_keepalive_time=200 net.ipv4.tcp_keepalive_intvl=200 net.ipv4.tcp_keepalive_probes=5
